@@ -1319,9 +1319,14 @@ namespace casioemu {
 							screen->screen_power = data & 0xf;
 						} // Release History before Initialise/Uninitialise takes Screen.
 						if (a && ((data & 1) == 0)) { // 关闭屏幕
+							screen->emulator.lcd_powered_on.store(false);
 							((Screen*)region->userdata)->Uninitialise();
 						}
 						else {
+							if ((data & 1) != 0) {
+								screen->emulator.lcd_powered_on.store(true);
+								screen->emulator.lcd_ever_powered_on.store(true);
+							}
 							((Screen*)region->userdata)->Initialise();
 						}
 					},

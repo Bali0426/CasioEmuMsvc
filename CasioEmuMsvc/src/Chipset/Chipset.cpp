@@ -947,7 +947,12 @@ namespace casioemu {
 		emulator.qr_code.HandleStop(emulator);
 		if (emulator.exit_on_stop && emulator.user_interacted.load() &&
 			(SDL_GetTicks64() - emulator.boot_ticks > 500)) {
-			emulator.Shutdown();
+			const bool classwiz = (emulator.hardware_id == HW_CLASSWIZ || emulator.hardware_id == HW_CLASSWIZ_II);
+			const bool screen_off = !classwiz || (emulator.lcd_ever_powered_on.load() && !emulator.lcd_powered_on.load());
+			const bool kbd_wake_off = (data_int_mask & 0xFF00) == 0;
+			if (screen_off && kbd_wake_off) {
+				emulator.Shutdown();
+			}
 		}
 	}
 

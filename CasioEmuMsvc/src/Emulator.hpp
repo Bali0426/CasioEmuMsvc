@@ -69,6 +69,8 @@ namespace casioemu {
 		bool transparent_window = false;
 		Uint64 boot_ticks = 0;
 		std::atomic<bool> user_interacted{false};
+		std::atomic<bool> lcd_powered_on{false};
+		std::atomic<bool> lcd_ever_powered_on{false};
 		std::atomic<bool> minimize_requested{false};
 		Uint64 last_bg_click_ms = 0;
 		int last_bg_click_x = 0;
