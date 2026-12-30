@@ -483,6 +483,11 @@ int main(int argc, char* argv[]) {
 				emulator.Shutdown();
 				running = false;
 				break;
+			case SDL_WINDOWEVENT_FOCUS_LOST:
+			case SDL_WINDOWEVENT_MINIMIZED:
+			case SDL_WINDOWEVENT_HIDDEN:
+				emulator.UIEvent(event);
+				break;
 			case SDL_WINDOWEVENT_RESIZED:
 				break;
 			}

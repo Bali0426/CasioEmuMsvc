@@ -143,6 +143,22 @@ namespace casioemu {
 		void StartInject();
 		void StoreKeyLog();
 		void ReleaseAll();
+		void ReleaseNonStuckMouseButtons() {
+			bool released = false;
+			for (auto& button : buttons) {
+				if (button.pressed && button.pressingFingerId == -1 && !button.stuck) {
+					if (TryReleaseButton(button)) {
+						released = true;
+					}
+				}
+			}
+			if (released) {
+				if (real_hardware)
+					RecalculateGhost();
+				else
+					RecalculateEmuInput();
+			}
+		}
 		void RecalculateKI();
 		void RecalculateGhost();
 		void RecalculateEmuInput(); // Declaration for new function
@@ -705,45 +721,24 @@ namespace casioemu {
 			}
 			break;
 		case SDL_MOUSEBUTTONUP:
-			// Mouse up for left button might still call ReleaseAll if that's desired for mouse interaction
-			// However, this could conflict if a finger is still holding a button.
-			// For now, let mouse up release only if NOT pressed by a finger.
-			// This needs careful thought based on desired interaction for mixed mouse/touch.
-			// A simpler approach for now: MOUSEUP releases a button only if no finger is on it.
-			// Or, maintain current ReleaseAll for mouse for simplicity, and focus on finger distinctness.
 			if (event.button.button == SDL_BUTTON_LEFT) {
-				// Option 1: Try to release at cursor, but only if not finger-pressed
-				// (This is complex as ReleaseAt expects a fingerId or needs modification)
-				// Option 2: Keep ReleaseAll for mouse, assuming mouse is a global override.
-				// For now, let's stick to ReleaseAll for mouse left up, and ensure finger releases are specific.
-				// This means a mouse click could still clear finger presses.
-				// This is a point of potential conflict to revisit if mixed input is common.
-				bool button_released_by_mouse = false;
-				for (auto& button : buttons) {
-					if (ButtonContainsPoint(button, event.button.x, event.button.y)) {
-						if (button.pressed && button.pressingFingerId == -1 && !button.stuck) { // Only if pressed by mouse (no fingerId)
-							if (TryReleaseButton(button)) {
-								button_released_by_mouse = true;
-							}
-							// Recalculate after this loop if changes were made
-						}
-						break;
-					}
-				}
-				if (button_released_by_mouse) {
-					if (real_hardware)
-						RecalculateGhost();
-					else
-						RecalculateEmuInput(); // New function to update emu input state
-				}
-				else if (!AnyFingerPressing()) {
-					// If no fingers are pressing anything, and a mouse up occurs,
-					// it might be a general release action.
-					// This is debatable. For now, to minimize impact, only ReleaseAll if no fingers are active.
-					// ReleaseAll(); // Original behavior - potentially problematic with multi-touch
-				}
+				ReleaseNonStuckMouseButtons();
 			}
 			// Right mouse up does nothing to button.pressed state typically
+			break;
+
+		case SDL_MOUSEMOTION:
+			if ((event.motion.state & SDL_BUTTON_LMASK) == 0) {
+				ReleaseNonStuckMouseButtons();
+			}
+			break;
+
+		case SDL_WINDOWEVENT:
+			if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+				event.window.event == SDL_WINDOWEVENT_MINIMIZED ||
+				event.window.event == SDL_WINDOWEVENT_HIDDEN) {
+				ReleaseNonStuckMouseButtons();
+			}
 			break;
 
 		case SDL_KEYDOWN:
@@ -1109,28 +1104,14 @@ namespace casioemu {
 	}
 
 	void Keyboard::ReleaseAt(int x, int y, SDL_FingerID fingerId) {
-		// SDL_Log("ReleaseAt: x %d, y %d, fingerId %lld", x, y, fingerId);
+		(void)x;
+		(void)y;
 		bool button_effectively_released = false;
 		for (auto& button : buttons) {
-			if (ButtonContainsPoint(button, x, y)) {
-				// To release, the button must be currently pressed by THIS finger and NOT be stuck.
-				// If it's stuck, a finger_up event for the finger that stuck it does NOT release it.
-				// It would require a subsequent "stick" press on it to toggle the stuck state.
-				if (button.pressed && button.pressingFingerId == fingerId && !button.stuck) {
-					if (TryReleaseButton(button)) {
-						button_effectively_released = true;
-					}
-					// SDL_Log("Button code %02X released by finger %lld", button.code, fingerId);
+			if (button.pressed && button.pressingFingerId == fingerId && !button.stuck) {
+				if (TryReleaseButton(button)) {
+					button_effectively_released = true;
 				}
-				else if (button.pressed && button.pressingFingerId == fingerId && button.stuck) {
-					// Finger lifted from a button it was actively holding while stuck.
-					// The button remains pressed because it's stuck.
-					// We can clear the pressingFingerId to indicate no specific finger is actively holding it down anymore.
-					// button.pressingFingerId = -1; // Or a generic "stuck" marker not tied to an active finger.
-					// SDL_Log("Finger %lld lifted from STUCK button %02X. Button remains pressed due to stuck state.", fingerId, button.code);
-				}
-				// If another finger is pressing it, or if it's stuck by another finger/mouse, this finger_up does nothing to its pressed state.
-				return; // Process only the first button found at coordinates
 			}
 		}
 
