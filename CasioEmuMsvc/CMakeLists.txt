@@ -607,7 +607,8 @@ endif()
 
 
 if(NOT WIN32 AND NOT ANDROID AND NOT IOS AND NOT CASIOEMU_WEB AND NOT APPLE)
-    if(BUILD_EXECUTABLE)
+    option(CASIOEMU_STATIC_STDLIB "Link libgcc/libstdc++ statically on Linux" OFF)
+    if(BUILD_EXECUTABLE AND CASIOEMU_STATIC_STDLIB)
         target_link_options(${TARGET_NAME} PRIVATE "-static-libgcc" "-static-libstdc++")
     endif()
 endif()

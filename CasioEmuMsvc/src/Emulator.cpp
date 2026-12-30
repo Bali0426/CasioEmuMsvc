@@ -203,6 +203,10 @@ namespace casioemu {
 
 		running = true;
 		model_path = argv_map["model"];
+		exit_on_stop = !argv_map["exit_on_stop"].empty();
+		borderless_window = !argv_map["borderless"].empty();
+		transparent_window = !argv_map["transparent"].empty();
+		boot_ticks = SDL_GetTicks64();
 
 		LoadModelDefition();
 
@@ -260,14 +264,64 @@ namespace casioemu {
 			PANIC("out of range width/height parameter\n");
 		}
 		SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "best");
+		if (transparent_window) {
+			SDL_SetHint(SDL_HINT_VIDEO_EGL_ALLOW_TRANSPARENCY, "1");
+			SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
+			SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+			SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+			SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+			SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+			SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+		}
+		Uint32 win_flags = SDL_WINDOW_HIDDEN;
+		if (borderless_window) {
+			win_flags |= SDL_WINDOW_BORDERLESS;
+			if (!argv_map["resizable"].empty())
+				win_flags |= SDL_WINDOW_RESIZABLE;
+		}
+		else {
+			win_flags |= SDL_WINDOW_RESIZABLE;
+		}
+		if (transparent_window) {
+			win_flags |= SDL_WINDOW_OPENGL;
+		}
 		window = SDL_CreateWindow(
 			std::string(ModelDefinition.model_name).c_str(),
 			SDL_WINDOWPOS_UNDEFINED,
 			SDL_WINDOWPOS_UNDEFINED,
 			width, height,
-			SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+			win_flags);
 		if (!window)
 			PANIC("SDL_CreateWindow failed: %s\n", SDL_GetError());
+		if (borderless_window) {
+			SDL_SetWindowHitTest(window, [](SDL_Window*, const SDL_Point* area, void* data) -> SDL_HitTestResult {
+				auto* emu = static_cast<Emulator*>(data);
+				if (!area || !emu)
+					return SDL_HITTEST_NORMAL;
+				if (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK)
+					return SDL_HITTEST_NORMAL;
+				if (emu->IsPointOnCalculatorButton(area->x, area->y)) {
+					emu->last_bg_click_ms = 0;
+					return SDL_HITTEST_NORMAL;
+				}
+				const Uint64 now = SDL_GetTicks64();
+				const Uint64 dt = now - emu->last_bg_click_ms;
+				if (emu->last_bg_click_ms != 0 && dt < 45)
+					return SDL_HITTEST_NORMAL;
+				if (emu->last_bg_click_ms != 0 && dt >= 45 && dt <= 450 &&
+					std::abs(area->x - emu->last_bg_click_x) <= 16 &&
+					std::abs(area->y - emu->last_bg_click_y) <= 16) {
+					emu->last_bg_click_ms = 0;
+					emu->last_minimize_ms = now;
+					emu->minimize_requested.store(true);
+					return SDL_HITTEST_NORMAL;
+				}
+				emu->last_bg_click_ms = now;
+				emu->last_bg_click_x = area->x;
+				emu->last_bg_click_y = area->y;
+				return SDL_HITTEST_DRAGGABLE;
+			}, this);
+		}
 		SetPreferredRendererDriverHint();
 		renderer = CreateRendererWithTargetTexture(window);
 		if (!renderer)
@@ -288,6 +342,8 @@ namespace casioemu {
 		if (!interface_surface)
 			PANIC("IMG_Load failed: %s\n", IMG_GetError());
 		interface_texture = SDL_CreateTextureFromSurface(renderer, interface_surface);
+		if (interface_texture)
+			SDL_SetTextureBlendMode(interface_texture, SDL_BLENDMODE_BLEND);
 
 		SetupInternals();
 		cycles.Reset();
@@ -549,10 +605,44 @@ namespace casioemu {
 		}
 	}
 
+	bool Emulator::IsPointOnCalculatorButton(int win_x, int win_y) const {
+		SDL_Rect rect = emu_rect;
+		if (rect.w <= 0 || rect.h <= 0) {
+			int ww = 0, wh = 0;
+			if (!window)
+				return false;
+			SDL_GetWindowSize(window, &ww, &wh);
+			rect = {0, 0, ww, wh};
+		}
+		if (rect.w <= 0 || rect.h <= 0 || interface_background.dest.w <= 0 || interface_background.dest.h <= 0)
+			return false;
+		const float mx = static_cast<float>(win_x - rect.x) * static_cast<float>(interface_background.dest.w) / static_cast<float>(rect.w);
+		const float my = static_cast<float>(win_y - rect.y) * static_cast<float>(interface_background.dest.h) / static_cast<float>(rect.h);
+		constexpr float pad = 6.0f;
+		for (const auto& btn : ModelDefinition.buttons) {
+			if (mx >= btn.rect.x - pad && mx < btn.rect.x + btn.rect.w + pad &&
+				my >= btn.rect.y - pad && my < btn.rect.y + btn.rect.h + pad) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	void Emulator::UIEvent(SDL_Event event) {
 		if (headless)
 			return;
 		// std::lock_guard<decltype(access_mx)> access_lock(access_mx);
+		if (borderless_window && event.type == SDL_MOUSEBUTTONDOWN &&
+			event.button.button == SDL_BUTTON_LEFT && event.button.clicks == 2) {
+			if (!IsPointOnCalculatorButton(event.button.x, event.button.y)) {
+				const Uint64 now = SDL_GetTicks64();
+				if (now - last_minimize_ms > 300) {
+					last_minimize_ms = now;
+					minimize_requested.store(true);
+				}
+				return;
+			}
+		}
 #ifndef CASIOEMU_CORE_WEB
 		if (event.type == SDL_KEYDOWN) {
 			if (event.key.keysym.sym == SDL_KeyCode::SDLK_F12) {
@@ -592,6 +682,9 @@ namespace casioemu {
 			event.tfinger.y *= (float)interface_background.dest.h / emu_rect.h;
 			break;
 		}
+		}
+		if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_KEYDOWN || event.type == SDL_FINGERDOWN) {
+			user_interacted.store(true);
 		}
 		chipset.UIEvent(event);
 	}
@@ -746,7 +839,10 @@ namespace casioemu {
 				SDL_RenderSetClipRect(renderer, nullptr);
 				SDL_RenderSetScale(renderer, 1.0f, 1.0f);
 #ifndef SINGLE_WINDOW
-				SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+				if (transparent_window)
+					SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+				else
+					SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
 				SDL_RenderClear(renderer);
 #endif
 				if (interface_is_svg) {
@@ -755,8 +851,10 @@ namespace casioemu {
 					SDL_RenderCopy(renderer, scaled_interface_texture, nullptr, &dest);
 				}
 				else {
-					SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-					SDL_RenderFillRect(renderer, &dest);
+					if (!transparent_window) {
+						SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+						SDL_RenderFillRect(renderer, &dest);
+					}
 					SDL_SetTextureColorMod(interface_texture, 255, 255, 255);
 					SDL_SetTextureAlphaMod(interface_texture, 255);
 					SDL_Rect tmp = interface_background.src;
@@ -788,7 +886,10 @@ namespace casioemu {
 
 		// render on `tx`
 		SDL_SetRenderTarget(renderer, tx);
-		SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+		if (transparent_window)
+			SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+		else
+			SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
 		SDL_RenderClear(renderer);
 		SDL_SetTextureColorMod(interface_texture, 255, 255, 255);
 		SDL_SetTextureAlphaMod(interface_texture, 255);
@@ -802,7 +903,10 @@ namespace casioemu {
 		SDL_RenderSetClipRect(renderer, nullptr);
 		SDL_RenderSetScale(renderer, 1.0f, 1.0f);
 #ifndef SINGLE_WINDOW
-		SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+		if (transparent_window)
+			SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+		else
+			SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
 		SDL_RenderClear(renderer);
 #endif
 		int w, h;
@@ -815,6 +919,8 @@ namespace casioemu {
 		dest.h = render_target_h * uf;
 		dest.x = (w - dest.w) / 2;
 		dest.y = (h - dest.h) / 2; // Centre it
+		if (transparent_window)
+			SDL_SetTextureBlendMode(tx, SDL_BLENDMODE_NONE);
 		SDL_RenderCopy(renderer, tx, nullptr, &dest);
 		emu_rect = dest;
 		SDL_DestroyTexture(tx);

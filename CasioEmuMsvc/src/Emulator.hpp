@@ -64,6 +64,19 @@ namespace casioemu {
 		std::string model_path;
 		std::shared_ptr<ModelResourceStore> model_resources;
 		bool pause_on_mem_error;
+		bool exit_on_stop = false;
+		bool borderless_window = false;
+		bool transparent_window = false;
+		Uint64 boot_ticks = 0;
+		std::atomic<bool> user_interacted{false};
+		std::atomic<bool> minimize_requested{false};
+		Uint64 last_bg_click_ms = 0;
+		int last_bg_click_x = 0;
+		int last_bg_click_y = 0;
+		Uint64 last_minimize_ms = 0;
+
+		bool IsPointOnCalculatorButton(int win_x, int win_y) const;
+		bool ConsumeMinimizeRequest() { return minimize_requested.exchange(false); }
 
 #ifndef CASIOEMU_CORE_WEB
 		std::atomic<bool> screenshot_requested{};

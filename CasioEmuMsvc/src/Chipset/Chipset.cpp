@@ -945,6 +945,10 @@ namespace casioemu {
 	void Chipset::Stop() {
 		EnterStandby(RM_STOP);
 		emulator.qr_code.HandleStop(emulator);
+		if (emulator.exit_on_stop && emulator.user_interacted.load() &&
+			(SDL_GetTicks64() - emulator.boot_ticks > 500)) {
+			emulator.Shutdown();
+		}
 	}
 
 	bool Chipset::GetRunningState() {

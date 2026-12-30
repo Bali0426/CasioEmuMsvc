@@ -190,18 +190,39 @@ int main(int argc, char* argv[]) {
 	SetConsoleOutputCP(65001);
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 #endif //  _WIN32
+	std::map<std::string, std::string> argv_map;
+	for (int ix = 1; ix != argc; ++ix) {
+		std::string key, value;
+		char* eq_pos = strchr(argv[ix], '=');
+		if (eq_pos) {
+			key = std::string(argv[ix], eq_pos);
+			value = eq_pos + 1;
+		}
+		else {
+			key = "model";
+			value = argv[ix];
+		}
+
+		if (argv_map.find(key) == argv_map.end())
+			argv_map[key] = value;
+		else
+			logger::Info("[argv][Info] #%i: key '%s' already set\n", ix, key.c_str());
+	}
+	bool no_sentry = !argv_map["no_sentry"].empty();
 #ifdef ENABLE_SENTRY
-	sentry_options_t* options = sentry_options_new();
-	sentry_options_set_dsn(options, "https://335230bc5e18c7b25464556638c4cfdc@o4510804732018688.ingest.us.sentry.io/4510805048950784");
-	// This is also the default-path. For further information and recommendations:
-	// https://docs.sentry.io/platforms/native/configuration/options/#database-path
-	sentry_options_set_database_path(options, ".sentry");
-	sentry_options_set_release(options, "CasioEmuMsvc@" EMULATOR_VERSION);
-	sentry_options_set_debug(options, 1);
+	if (!no_sentry) {
+		sentry_options_t* options = sentry_options_new();
+		sentry_options_set_dsn(options, "https://335230bc5e18c7b25464556638c4cfdc@o4510804732018688.ingest.us.sentry.io/4510805048950784");
+		// This is also the default-path. For further information and recommendations:
+		// https://docs.sentry.io/platforms/native/configuration/options/#database-path
+		sentry_options_set_database_path(options, ".sentry");
+		sentry_options_set_release(options, "CasioEmuMsvc@" EMULATOR_VERSION);
+		sentry_options_set_debug(options, 1);
 #ifdef _WIN32
-	ConfigureSentryCrashHandler(options);
+		ConfigureSentryCrashHandler(options);
 #endif
-	sentry_init(options);
+		sentry_init(options);
+	}
 #endif
 #ifdef __ANDROID__
 	chdir(SDL_AndroidGetExternalStoragePath());
@@ -247,24 +268,9 @@ int main(int argc, char* argv[]) {
 		printf("[Startup][Info] Renderer hint set to: %s\n", rendererDriver.c_str());
 	}
 #endif
-
-	std::map<std::string, std::string> argv_map;
-	for (int ix = 1; ix != argc; ++ix) {
-		std::string key, value;
-		char* eq_pos = strchr(argv[ix], '=');
-		if (eq_pos) {
-			key = std::string(argv[ix], eq_pos);
-			value = eq_pos + 1;
-		}
-		else {
-			key = "model";
-			value = argv[ix];
-		}
-
-		if (argv_map.find(key) == argv_map.end())
-			argv_map[key] = value;
-		else
-			logger::Info("[argv][Info] #%i: key '%s' already set\n", ix, key.c_str());
+	if (!argv_map["transparent"].empty()) {
+		SDL_SetHint(SDL_HINT_VIDEO_EGL_ALLOW_TRANSPARENCY, "1");
+		SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
 	}
 	bool headless = argv_map.find("headless") != argv_map.end();
 	std::shared_ptr<casioemu::ModelResourceStore> startup_resources;
@@ -333,14 +339,14 @@ int main(int argc, char* argv[]) {
 #endif
 	bool guiCreated = false;
 	auto frame_event = SDL_RegisterEvents(1);
-	bool busy = false;
-	bool running = true;
+	std::atomic<bool> busy{false};
+	std::atomic<bool> running{true};
 	std::thread t3([&]() {
 		SDL_Event se{};
 		se.type = frame_event;
 		se.user.windowID = SDL_GetWindowID(emulator.window);
-		while (running) {
-			if (!busy)
+		while (running.load()) {
+			if (!busy.load())
 				SDL_PushEvent(&se);
 #ifdef __ANDROID__
 			SDL_Delay(40);
@@ -352,7 +358,6 @@ int main(int argc, char* argv[]) {
 #endif
 		}
 	});
-	t3.detach();
 #ifdef DBG
 	if (!no_dbg) {
 		test_gui(&guiCreated, emulator.window, emulator.renderer);
@@ -373,7 +378,10 @@ int main(int argc, char* argv[]) {
 #if defined(_WIN32) || defined(__ANDROID__)
 	LoadPlugins();
 #endif
-	while (emulator.Running()) {
+	while (emulator.Running() && running.load()) {
+		if (emulator.ConsumeMinimizeRequest()) {
+			SDL_MinimizeWindow(emulator.window);
+		}
 		SDL_Event event{};
 		busy = false;
 		DiscordRPC::Update();
@@ -381,36 +389,38 @@ int main(int argc, char* argv[]) {
 			continue;
 		busy = true;
 		if (event.type == frame_event) {
-			SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-			SDL_RenderClear(renderer);
-			if (bg_txt) {
-				int w, h;
-				SDL_GetWindowSize(window, &w, &h);
-				int bg_w, bg_h;
-				SDL_QueryTexture(bg_txt, NULL, NULL, &bg_w, &bg_h);
+			if (!no_dbg && renderer) {
+				SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+				SDL_RenderClear(renderer);
+				if (bg_txt) {
+					int w, h;
+					SDL_GetWindowSize(window, &w, &h);
+					int bg_w, bg_h;
+					SDL_QueryTexture(bg_txt, NULL, NULL, &bg_w, &bg_h);
 
-				float window_aspect = (float)w / h;
-				float bg_aspect = (float)bg_w / bg_h;
+					float window_aspect = (float)w / h;
+					float bg_aspect = (float)bg_w / bg_h;
 
-				SDL_Rect dst_rect;
-				if (window_aspect > bg_aspect) {
-					dst_rect.w = w;
-					dst_rect.h = (int)(w / bg_aspect);
-					dst_rect.x = 0;
-					dst_rect.y = (h - dst_rect.h) / 2;
+					SDL_Rect dst_rect;
+					if (window_aspect > bg_aspect) {
+						dst_rect.w = w;
+						dst_rect.h = (int)(w / bg_aspect);
+						dst_rect.x = 0;
+						dst_rect.y = (h - dst_rect.h) / 2;
+					}
+					else {
+						dst_rect.h = h;
+						dst_rect.w = (int)(h * bg_aspect);
+						dst_rect.x = (w - dst_rect.w) / 2;
+						dst_rect.y = 0;
+					}
+
+					SDL_RenderCopy(renderer, bg_txt, NULL, &dst_rect);
 				}
-				else {
-					dst_rect.h = h;
-					dst_rect.w = (int)(h * bg_aspect);
-					dst_rect.x = (w - dst_rect.w) / 2;
-					dst_rect.y = 0;
-				}
-
-				SDL_RenderCopy(renderer, bg_txt, NULL, &dst_rect);
+				SDL_SetRenderDrawColor(renderer, 0, 0, 0, 20);
+				SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+				SDL_RenderFillRect(renderer, 0);
 			}
-			SDL_SetRenderDrawColor(renderer, 0, 0, 0, 20);
-			SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-			SDL_RenderFillRect(renderer, 0);
 #ifdef SINGLE_WINDOW
 			emulator.Frame();
 			gui_loop();
@@ -471,7 +481,7 @@ int main(int argc, char* argv[]) {
 					break;
 				}
 				emulator.Shutdown();
-				std::exit(0);
+				running = false;
 				break;
 			case SDL_WINDOWEVENT_RESIZED:
 				break;
@@ -518,7 +528,9 @@ int main(int argc, char* argv[]) {
 		SDL_DestroyTexture(bg_txt);
 	}
 #ifdef ENABLE_SENTRY
-	sentry_close();
+	if (!no_sentry) {
+		sentry_close();
+	}
 #endif
   DiscordRPC::Shutdown();
 	return 0;
